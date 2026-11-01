@@ -1,5 +1,6 @@
 import time
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
 
 from core.config import get_config
 from sources.bing import search_bing
@@ -11,6 +12,11 @@ REGISTRY = {
     "bing": search_bing,
     "google": search_google,
 }
+
+
+def _result_key(url):
+    parts = urlsplit(url.strip())
+    return (parts.scheme.lower(), parts.netloc.lower(), parts.path.rstrip("/"), parts.query)
 
 
 def _run_source(name, func, source_cfg, target, queries, delay):
@@ -64,7 +70,7 @@ def run_search(target: str, queries: list[str], only: list[str] | None = None) -
     results, seen = [], set()
     for batch in batches:
         for item in batch:
-            key = item["url"].rstrip("/").lower()
+            key = _result_key(item["url"])
             if key in seen:
                 continue
             seen.add(key)

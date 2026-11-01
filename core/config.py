@@ -120,6 +120,7 @@ LISTS = [
 ]
 
 MATCH_LEVELS = ("exact", "normalized", "partial")
+REGISTRY_SOURCES = ("duckduckgo", "bing", "google")
 
 
 def _number_ok(value, kind, minimum, inclusive) -> bool:
@@ -132,6 +133,20 @@ def _number_ok(value, kind, minimum, inclusive) -> bool:
 
 def validate_config(cfg: dict) -> list[str]:
     problems = []
+    bad_sections = [name for name in DEFAULTS if not isinstance(cfg.get(name), dict)]
+    if bad_sections:
+        return [f"{name} must be a JSON object, got {cfg.get(name)!r}" for name in bad_sections]
+    for name in REGISTRY_SOURCES:
+        source = cfg["sources"].get(name)
+        if not isinstance(source, dict):
+            problems.append(f"sources.{name} must be a JSON object")
+            continue
+        if not _number_ok(source.get("limit", 10), int, 1, True):
+            problems.append(f"sources.{name}.limit must be a whole number >= 1, got {source.get('limit')!r}")
+        if not isinstance(source.get("enabled", True), bool):
+            problems.append(f"sources.{name}.enabled must be true or false")
+    if not isinstance(cfg["cache"].get("dir"), str) or not cfg["cache"]["dir"].strip():
+        problems.append("cache.dir must be a non-empty string")
     for (section, key), (kind, minimum, inclusive) in NUMBERS.items():
         value = cfg.get(section, {}).get(key)
         if not _number_ok(value, kind, minimum, inclusive):
@@ -161,35 +176,41 @@ def _warn_unknown(user_cfg: dict, source: str) -> None:
 _config: dict | None = None
 
 
+def _read_json_object(config_path: Path) -> dict | None:
+    try:
+        text = config_path.read_text(encoding="utf-8").strip()
+    except OSError as e:
+        raise SystemExit(f"[-] Could not read {config_path}: {e}")
+    if not text:
+        return None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise SystemExit(f"[-] Invalid JSON in {config_path}: {e}")
+    if not isinstance(data, dict):
+        raise SystemExit(f"[-] {config_path} must contain a JSON object")
+    return data
+
+
 def load_config(path: str | Path | None = None, overrides: dict | None = None) -> dict:
     global _config
     cfg = copy.deepcopy(DEFAULTS)
-    if path:
-        config_path = Path(path)
-    else:
-        cwd_config = Path.cwd() / "config.json"
-        config_path = cwd_config if cwd_config.exists() else DEFAULT_CONFIG_PATH
+    config_path = Path(path) if path else DEFAULT_CONFIG_PATH
 
-    if config_path.exists():
-        text = config_path.read_text(encoding="utf-8").strip()
-        if text:
-            try:
-                user_cfg = json.loads(text)
-            except json.JSONDecodeError as e:
-                raise SystemExit(f"[-] Invalid JSON in {config_path}: {e}")
-            if not isinstance(user_cfg, dict):
-                raise SystemExit(f"[-] {config_path} must contain a JSON object")
+    if config_path.is_file():
+        user_cfg = _read_json_object(config_path)
+        if user_cfg:
             _warn_unknown(user_cfg, config_path.name)
             _merge(cfg, user_cfg)
     elif path:
         raise SystemExit(f"[-] Config not found: {config_path}")
 
     local = config_path.with_name("config.local.json")
-    if not path and local.exists() and local.read_text(encoding="utf-8").strip():
-        try:
-            _merge(cfg, json.loads(local.read_text(encoding="utf-8")))
-        except json.JSONDecodeError as e:
-            raise SystemExit(f"[-] Invalid JSON in {local}: {e}")
+    if not path and local.is_file():
+        local_cfg = _read_json_object(local)
+        if local_cfg:
+            _warn_unknown(local_cfg, local.name)
+            _merge(cfg, local_cfg)
 
     if overrides:
         _merge(cfg, overrides)

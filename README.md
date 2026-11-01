@@ -160,9 +160,11 @@ Because apparently opening one webpage wasn't enough.
 - `http.timeout|retries|backoff|user_agents`
 - `http.max_requests_per_run|max_total_response_bytes|max_run_seconds` — safety limits for each trace or URL scan
 
+Without `--config`, PATH reads only the project's own `config.json`; a `config.json` in the current working directory is not picked up. `config.local.json` next to it is merged on top for personal overrides; it is skipped when `--config` is given.
+
 A broken `config.json` is reported with the exact key and what is wrong with it instead of a traceback; unknown top-level sections are flagged as likely typos.
 
-CLI: `--version`, `--config FILE`, `--json FILE|-`, `--html FILE`, `--no-cache`, `--clear-cache`, `--raw`, `--breaches`, `--no-breaches`, `--no-profiles` (`--no-profile-pages`), `--no-probe` (`--no-profile-probes`), `trace --sources duckduckgo,bing`.
+CLI: `-u`/`--url` (same as `-url`), `--version`, `--config FILE`, `--json FILE|-`, `--html FILE`, `--no-cache`, `--clear-cache`, `--raw`, `--breaches`, `--no-breaches`, `--no-profiles` (`--no-profile-pages`), `--no-probe` (`--no-profile-probes`), `trace --sources duckduckgo,bing`.
 
 Exit codes: `0` success, `1` the scan or saving a report failed, `2` bad input or configuration, `130` interrupted with Ctrl+C.
 
@@ -184,7 +186,9 @@ Google is disabled by default: it almost always serves a JS-only page to non-bro
 - Every trace or scan has a budget: number of requests, total downloaded bytes and run time (`http.max_*`). The used budget is printed at the end.
 - Before a trace starts, PATH prints which outside services may receive the target (search engines, profile platforms, the breach index when enabled).
 - The breach check is off by default (`--breaches`) and never fetches leaked data: it reports breach names, years and kinds of data only.
-- The request cache lives in `.path_cache/`; `path --clear-cache` empties it. Reports, JSON files and the cache are ignored by git so personal results do not end up in the repository.
+- The request cache lives in `.path_cache/` inside the project folder (a relative `cache.dir` is resolved against the project, not the current directory); cache files are created readable by the owner only. `path --clear-cache` empties it. Reports, JSON files and the cache are ignored by git so personal results do not end up in the repository.
+- Text taken from remote pages is stripped of terminal control characters before it is printed or saved.
+- With `--json -` standard output carries only the JSON document; progress and the readable report go to standard error.
 
 ## Limitations
 
@@ -319,7 +323,7 @@ Path/
 
 ## Current state
 
-`v0.5.0` — stable release.
+`v0.5.1` — working release, 1.0.0 will mark it stable.
 
 The core workflow (trace a username, scan a URL, read public profile data, correlate, clean up, export JSON/HTML) is covered by tests and works end to end. Platform probes depend on third-party sites, so individual ones can break when those sites change; PATH says so in the output instead of failing.
 

@@ -6,10 +6,11 @@ from core.models import Finding, new_report
 from core.config import get_config
 from core.http import request_budget
 from core.cleanup import clean_report
+from core.text import strip_controls
 from core.correlate import correlate_profiles
 from sources import run_search
 from sources.web import fetch_url
-from sources.profiles import probe_profiles, github_api
+from sources.profiles import PROBES, probe_profiles, github_api
 from sources import discord as discord_source
 from sources import breaches as breach_source
 
@@ -67,24 +68,36 @@ def _normalize_url(url: str) -> str:
         return url
 
 
+def _finding_keys(finding):
+    source = _normalize_url(finding.source) if finding.source else finding.source
+    keys = [(finding.kind, finding.value, source)]
+    if finding.kind == "email":
+        keys.append(("email", finding.value.lower()))
+    return keys
+
+
+def _index_state(report):
+    findings = report.findings
+    return (id(findings), len(findings), id(findings[-1]) if findings else None)
+
+
 def _add_finding(report, finding):
-    for existing in report.findings:
-        if finding.kind == "email" and existing.kind == "email":
-            if existing.value.lower() == finding.value.lower():
-                return
-
-        # Normalize source URLs for link/web_result deduplication
-        existing_source_norm = _normalize_url(existing.source) if existing.source else existing.source
-        finding_source_norm = _normalize_url(finding.source) if finding.source else finding.source
-
-        if (
-            existing.kind == finding.kind
-            and existing.value == finding.value
-            and existing_source_norm == finding_source_norm
-        ):
+    index = report.__dict__.get("_finding_index")
+    if index is None or index[0] != _index_state(report):
+        keys = set()
+        for existing in report.findings:
+            keys.update(_finding_keys(existing))
+        index = (_index_state(report), keys)
+    keys = index[1]
+    new_keys = _finding_keys(finding)
+    if finding.kind == "email":
+        if new_keys[1] in keys:
             return
-
+    elif new_keys[0] in keys:
+        return
     report.findings.append(finding)
+    keys.update(new_keys)
+    report.__dict__["_finding_index"] = (_index_state(report), keys)
 
 
 def _add_metadata_findings(
@@ -274,6 +287,8 @@ def _host_matches(url: str, domains: tuple) -> bool:
 
 def _site_brand(url: str) -> str:
     parts = _host(url).split(".")
+    if len(parts) >= 3 and parts[-2] in ("co", "com", "org", "net", "gov", "edu", "ac") and len(parts[-1]) == 2:
+        return parts[-3]
     return parts[-2] if len(parts) >= 2 else ""
 
 
@@ -333,9 +348,8 @@ def run_trace(target: str, only_sources: list[str] | None = None):
     ]
     external_services = [f"search engines: {', '.join(source_names)}"]
     if cfg["profiles"].get("enabled"):
-        external_services.append(
-            f"profile probes: {', '.join(cfg['profiles'].get('platforms', []))}"
-        )
+        platforms = [p for p in cfg["profiles"].get("platforms", []) if p in PROBES]
+        external_services.append(f"profile probes: {', '.join(platforms)}")
     if cfg["breaches"].get("enabled"):
         external_services.append("XposedOrNot may receive eligible email addresses")
     print("[*] External lookups may receive the target identifier: " + "; ".join(external_services))
@@ -500,6 +514,8 @@ def _add_discord_invites(report):
     limit = get_config()["scan"].get("max_discord_invites", 3)
     seen = []
     for finding in list(report.findings):
+        if len(seen) >= limit:
+            break
         if finding.kind not in ("social", "linked_social"):
             continue
         parsed = parse_social_url(finding.value.split(": ", 1)[-1])
@@ -508,8 +524,6 @@ def _add_discord_invites(report):
         if parsed["username"] in seen:
             continue
         seen.append(parsed["username"])
-        if len(seen) > limit:
-            break
 
         info = discord_source.invite_info(parsed["username"])
         if not info:
@@ -598,7 +612,7 @@ def _scan_profiles(report, target, profiles, trace_cfg):
         pages = list(pool.map(lambda item: fetch_url(item["url"]), chosen))
 
     for profile, page in zip(chosen, pages):
-        print(f"[*] Reading profile: {profile['platform']} / {profile['username']}")
+        print(f"[*] Reading profile: {profile['platform']} / {strip_controls(profile['username'])}")
         if page.get("error") or not page.get("text"):
             print(f"[-] Profile not readable: {page.get('error') or 'empty'}")
             continue
@@ -612,6 +626,7 @@ def _scan_profiles(report, target, profiles, trace_cfg):
 def scan_linked_pages(links: list[str], max_links: int | None = None, seen: set | None = None,
                       always: set | None = None):
     results = []
+    attempts = 0
     if max_links is None:
         max_links = get_config()["scan"]["max_linked_pages"]
     if seen is None:
@@ -627,10 +642,11 @@ def scan_linked_pages(links: list[str], max_links: int | None = None, seen: set 
         if not (always and link in always) and not is_interesting_link(link):
             continue
 
-        if len(results) >= max_links:
+        if attempts >= max_links:
             break
+        attempts += 1
 
-        print(f"[*] Scanning linked page: {link}")
+        print(f"[*] Scanning linked page: {strip_controls(link)}")
 
         page = fetch_url(link)
 

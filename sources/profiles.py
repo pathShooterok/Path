@@ -99,7 +99,7 @@ PROBES = {**PAGE_PROBES, **API_PROBES}
 DEFAULT_ORDER = [
     "GitHub", "GitLab", "Habr", "Keybase", "DEV", "Pikabu", "Telegram",
     "HackerNews", "DockerHub", "Bluesky", "Lichess", "Chess.com", "Codeberg",
-    "Mastodon", "Gravatar", "Codeberg",
+    "Mastodon", "Gravatar",
 ]
 
 
@@ -253,7 +253,7 @@ def _probe_one(name: str, spec: dict, username: str):
 
 
 def _probe_platform(name: str, spec: dict, username: str, variants: list[str], delay: float):
-    tried = [v for v in variants if re.match(spec["valid"], v)]
+    tried = [v for v in variants if re.fullmatch(spec["valid"], v)]
     if not tried:
         return [f"    {name:<10} skipped (username not valid on this platform)"], None
 

@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.5.1
+- Fixed: duplicate-finding check no longer re-normalizes every finding on each insert (was quadratic on big pages)
+- Fixed: a damaged cache file no longer crashes a run, it is treated as a cache miss
+- Fixed: the Discord invite limit is checked before the invite is queued
+- Fixed: `bbc.co.uk`-style domains are recognised correctly when filtering a site's own links
+- Fixed: search results that differ only by path case are no longer merged
+- Fixed: Codeberg was listed twice in the built-in platform order
+- CLI: `-u` and `--url` work as aliases of `-url`; configuration errors carry the `[-]` prefix
+- README: `config.local.json` is read only when `--config` is not given
+- Security: connections go only to the IP addresses that passed the public-address check (closes DNS rebinding around the check)
+- Security: the email regex has bounded lengths, so a crafted page can no longer stall a scan for seconds or minutes
+- Security: terminal control and bidi characters from remote pages are stripped from findings, links, final URLs and errors
+- Security: `config.json` in the current directory is no longer loaded implicitly; `config.local.json` must be a JSON object
+- Security: a relative cache dir is resolved inside the project; cache files and folders are owner-only
+- Fixed: a slow response body is cut off at `http.max_run_seconds`; retry waits never sleep past the deadline
+- Fixed: HTTP error responses are closed; a cache write error no longer turns a good response into a failure
+- Fixed: `--json -` prints only JSON on stdout
+- Fixed: `scan.max_linked_pages` counts fetch attempts, not only successful pages
+- Fixed: technical and test emails no longer mark profiles as the same person
+- Fixed: `-url` together with `trace` returns exit code 2; URLs longer than 2048 characters are rejected
+- Fixed: config sections and `sources.*.limit`, `cache.dir` are type-checked instead of crashing
+- Fixed: `--clear-cache` removes only hex-named cache folders
+- Packaging: classifier changed to Beta
+- 128 tests
+
 ## 0.5.0
 - CLI: `--version`, `--clear-cache` (removes only PATH's own cache files), target and URL validation (empty, too long, control characters; a URL without scheme gets `https://`), clean Ctrl+C (exit code 130), documented exit codes (0, 1, 2, 130), report files are created with their folders and write errors are reported
 - Configuration is validated: wrong types and ranges are reported with the key name, unknown sections are flagged as likely typos

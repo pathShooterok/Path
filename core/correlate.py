@@ -96,7 +96,7 @@ def correlate_profiles(report, target: str) -> None:
             host = _site_host(f.value)
             if host:
                 sites.setdefault(host, set()).add(k)
-        elif f.kind == "email":
+        elif f.kind == "email" and f.classification not in ("technical", "test"):
             mails.setdefault(f.value.lower(), set()).add(k)
 
     for label, groups in (("website", sites), ("email", mails)):
@@ -109,7 +109,7 @@ def correlate_profiles(report, target: str) -> None:
                     e["why"].add(f"shared {label}: {value}")
 
     for f in report.findings:
-        if f.kind not in ("linked_social", "link", "linked_og_url") and f.source_type != "github_api":
+        if f.kind not in ("linked_social", "link", "linked_og_url"):
             continue
         src = _key(f.source) if f.source else None
         raw = f.value.split(": ", 1)[-1]

@@ -3,10 +3,10 @@ import re
 
 EMAIL_RE = re.compile(
     r"(?i)(?<![\w.%+-])"
-    r"[a-z0-9.!#$%&'*+=?^_`{|}~-]+"
+    r"[a-z0-9.!#$%&'*+=?^_`{|}~-]{1,64}"
     r"@"
-    r"[a-z0-9-]+"
-    r"(?:\.[a-z0-9-]+)+"
+    r"[a-z0-9-]{1,63}"
+    r"(?:\.[a-z0-9-]{1,63}){1,8}"
     r"\b"
 )
 
@@ -28,4 +28,6 @@ def _looks_like_email(candidate: str) -> bool:
 
 
 def extract_emails(text: str) -> list[str]:
+    if "@" not in text:
+        return []
     return sorted({m for m in EMAIL_RE.findall(text) if _looks_like_email(m)})

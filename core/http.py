@@ -1,3 +1,4 @@
+import http.client
 import ipaddress
 import random
 import socket
@@ -6,12 +7,17 @@ import time
 from functools import wraps
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 from core import cache
 from core.config import get_config
+from core.text import strip_controls
 
 RETRY_STATUS_CODES = {429, 502, 503, 504}
+CHUNK_SIZE = 64 * 1024
+NON_PUBLIC_ERROR = "Requests to non-public IP addresses are not allowed"
+DEADLINE_ERROR = "Maximum scan time reached"
+
 _budget_lock = threading.Lock()
 _budget_active = False
 _budget_requests = 0
@@ -54,7 +60,7 @@ def _take_request_slot() -> str | None:
         if not _budget_active:
             return None
         if time.monotonic() >= _budget_deadline:
-            return "Maximum scan time reached"
+            return DEADLINE_ERROR
         if _budget_requests >= _budget_max_requests:
             return "Maximum HTTP requests per scan reached"
         _budget_requests += 1
@@ -67,6 +73,19 @@ def _request_timeout(timeout: float) -> float:
             return timeout
         remaining = _budget_deadline - time.monotonic()
         return min(timeout, max(0.001, remaining))
+
+
+def _deadline_passed() -> bool:
+    with _budget_lock:
+        return _budget_active and time.monotonic() >= _budget_deadline
+
+
+def _sleep(seconds: float) -> None:
+    with _budget_lock:
+        if _budget_active:
+            seconds = min(seconds, max(0.0, _budget_deadline - time.monotonic()))
+    if seconds > 0:
+        time.sleep(seconds)
 
 
 def _reserve_response_bytes(limit: int) -> int:
@@ -89,18 +108,8 @@ def _release_response_bytes(reserved: int, used: int = 0) -> None:
             _budget_bytes -= max(0, reserved - used)
 
 
-def _validate_public_url(url: str) -> str | None:
-    try:
-        parsed = urlsplit(url)
-        if parsed.scheme.lower() not in ("http", "https"):
-            return "Only http:// and https:// URLs are supported"
-        if not parsed.hostname or parsed.username is not None or parsed.password is not None:
-            return "URL must have a hostname and must not include credentials"
-        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
-    except ValueError:
-        return "Invalid URL"
-
-    host = parsed.hostname.rstrip(".")
+def _resolve_public(host: str, port: int) -> tuple[list, str | None]:
+    host = host.rstrip(".")
     try:
         literal = ipaddress.ip_address(host)
     except ValueError:
@@ -116,11 +125,71 @@ def _validate_public_url(url: str) -> str | None:
                 for item in socket.getaddrinfo(ascii_host, port, type=socket.SOCK_STREAM)
             ]
         except (UnicodeError, OSError, ValueError):
-            return "Could not resolve URL hostname"
+            return [], "Could not resolve URL hostname"
 
     if not addresses or any(not address.is_global for address in addresses):
-        return "Requests to non-public IP addresses are not allowed"
-    return None
+        return [], NON_PUBLIC_ERROR
+    return addresses, None
+
+
+def _validate_public_url(url: str) -> str | None:
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme.lower() not in ("http", "https"):
+            return "Only http:// and https:// URLs are supported"
+        if not parsed.hostname or parsed.username is not None or parsed.password is not None:
+            return "URL must have a hostname and must not include credentials"
+        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    except ValueError:
+        return "Invalid URL"
+
+    _, error = _resolve_public(parsed.hostname, port)
+    return error
+
+
+def _pinned_connection(address, *args, **kwargs):
+    host, port = address
+    addresses, error = _resolve_public(host, port)
+    if error:
+        raise OSError(error)
+    last_error = None
+    for ip in addresses:
+        try:
+            return socket.create_connection((str(ip), port), *args, **kwargs)
+        except OSError as exc:
+            last_error = exc
+    raise last_error
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _pinned_connection
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _pinned_connection
+
+
+def _via_proxy(req) -> bool:
+    return req.has_proxy() or bool(getattr(req, "_tunnel_host", None))
+
+
+class _SafeHTTPHandler(HTTPHandler):
+    def http_open(self, req):
+        connection = http.client.HTTPConnection if _via_proxy(req) else _PinnedHTTPConnection
+        return self.do_open(connection, req)
+
+
+class _SafeHTTPSHandler(HTTPSHandler):
+    def https_open(self, req):
+        connection = http.client.HTTPSConnection if _via_proxy(req) else _PinnedHTTPSConnection
+        extra = {}
+        if hasattr(self, "_check_hostname"):
+            extra["check_hostname"] = self._check_hostname
+        return self.do_open(connection, req, context=self._context, **extra)
 
 
 class _SafeRedirectHandler(HTTPRedirectHandler):
@@ -141,6 +210,26 @@ def _headers(extra: dict | None = None) -> dict:
     if extra:
         headers.update(extra)
     return headers
+
+
+def _read_body(response, limit: int) -> tuple[bytes, bool]:
+    chunks, size = [], 0
+    while size <= limit:
+        if _deadline_passed():
+            return b"".join(chunks), True
+        chunk = response.read1(min(CHUNK_SIZE, limit + 1 - size))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        size += len(chunk)
+    return b"".join(chunks), False
+
+
+def _close(error: HTTPError) -> None:
+    try:
+        error.close()
+    except Exception:
+        pass
 
 
 def fetch(url: str, headers: dict | None = None, timeout: float | None = None) -> dict:
@@ -165,7 +254,7 @@ def fetch(url: str, headers: dict | None = None, timeout: float | None = None) -
         return cached
 
     request = Request(url, headers=_headers(headers))
-    opener = build_opener(_SafeRedirectHandler())
+    opener = build_opener(_SafeRedirectHandler(), _SafeHTTPHandler(), _SafeHTTPSHandler())
 
     for attempt in range(retries + 1):
         byte_limit = _reserve_response_bytes(max_bytes)
@@ -177,49 +266,57 @@ def fetch(url: str, headers: dict | None = None, timeout: float | None = None) -
             _release_response_bytes(byte_limit)
             result["error"] = error
             return result
-        reserved = byte_limit
         try:
             with opener.open(request, timeout=_request_timeout(timeout)) as response:
-                data = response.read(byte_limit + 1)
-                truncated = len(data) > byte_limit
-                data = data[:byte_limit]
-                _release_response_bytes(reserved, len(data))
-                reserved = 0
-                result.update(
-                    ok=True,
-                    status=response.status,
-                    final_url=response.geturl(),
-                    headers=response.headers,
-                    truncated=truncated,
-                    data=data,
-                    error=None,
-                )
-                cache.store(url, headers, result)
-                return result
+                data, deadline_reached = _read_body(response, byte_limit)
+                status = response.status
+                final_url = strip_controls(response.geturl())
+                response_headers = response.headers
         except HTTPError as e:
-            _release_response_bytes(reserved)
-            reserved = 0
+            _release_response_bytes(byte_limit)
+            retry_after = e.headers.get("Retry-After") if e.headers else None
+            _close(e)
             result["status"] = e.code
-            result["error"] = f"HTTP {e.code}: {e.reason}"
+            result["error"] = strip_controls(f"HTTP {e.code}: {e.reason}")
             if e.code in RETRY_STATUS_CODES and attempt < retries:
-                retry_after = e.headers.get("Retry-After") if e.headers else None
                 wait = int(retry_after) if retry_after and retry_after.isdigit() \
                     else backoff * (2 ** attempt)
-                time.sleep(min(wait, 30))
+                _sleep(min(wait, 30))
                 continue
             return result
-        except (URLError, TimeoutError, socket.timeout) as e:
-            _release_response_bytes(reserved)
-            reserved = 0
-            result["error"] = str(getattr(e, "reason", e))
+        except (URLError, TimeoutError) as e:
+            _release_response_bytes(byte_limit)
+            result["error"] = strip_controls(str(getattr(e, "reason", e)))
             if attempt < retries:
-                time.sleep(backoff * (2 ** attempt))
+                _sleep(backoff * (2 ** attempt))
                 continue
             return result
         except Exception as e:
-            _release_response_bytes(reserved)
-            result["error"] = str(e)
+            _release_response_bytes(byte_limit)
+            result["error"] = strip_controls(str(e))
             return result
+
+        truncated = len(data) > byte_limit
+        data = data[:byte_limit]
+        _release_response_bytes(byte_limit, len(data))
+        if deadline_reached:
+            result["error"] = DEADLINE_ERROR
+            return result
+
+        result.update(
+            ok=True,
+            status=status,
+            final_url=final_url,
+            headers=response_headers,
+            truncated=truncated,
+            data=data,
+            error=None,
+        )
+        try:
+            cache.store(url, headers, result)
+        except Exception:
+            pass
+        return result
 
     return result
 

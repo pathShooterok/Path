@@ -8,7 +8,7 @@ CODE_RE = re.compile(r"^[A-Za-z0-9\-]{2,32}$")
 
 
 def invite_info(code: str) -> dict | None:
-    if not CODE_RE.match(code):
+    if not CODE_RE.fullmatch(code):
         return None
     response = fetch(f"https://discord.com/api/v10/invites/{code}?with_counts=true")
     if not response["ok"]:

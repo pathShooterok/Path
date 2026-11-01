@@ -1,8 +1,9 @@
+import io
 import sys
 import unittest
 from pathlib import Path
 from unittest import mock
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -93,14 +94,18 @@ class FetchBody(unittest.TestCase):
         load_config(overrides={"cache": {"enabled": False}})
 
     def response(self, payload):
-        reply = mock.MagicMock()
-        reply.__enter__.return_value = reply
-        reply.status = 200
-        reply.geturl.return_value = "https://example.com/"
-        reply.headers = {}
-        reply.read.side_effect = lambda n: payload[:n]
+        def reply_for(*_, **__):
+            body = io.BytesIO(payload)
+            reply = mock.MagicMock()
+            reply.__enter__.return_value = reply
+            reply.status = 200
+            reply.geturl.return_value = "https://example.com/"
+            reply.headers = {}
+            reply.read1.side_effect = body.read1
+            return reply
+
         opener = mock.MagicMock()
-        opener.open.return_value = reply
+        opener.open.side_effect = reply_for
         return opener
 
     @mock.patch("core.http._validate_public_url", return_value=None)
@@ -129,6 +134,83 @@ class FetchBody(unittest.TestCase):
         results, error = run()
         self.assertEqual(results, [True, True, False])
         self.assertEqual(error, "Maximum HTTP requests per scan reached")
+
+    @mock.patch("core.http._validate_public_url", return_value=None)
+    def test_slow_body_stops_at_run_deadline(self, _):
+        load_config(overrides={"cache": {"enabled": False}, "http": {"max_run_seconds": 5}})
+        reply = mock.MagicMock()
+        reply.__enter__.return_value = reply
+        reply.status = 200
+        reply.geturl.return_value = "https://example.com/"
+        reply.headers = {}
+        reply.read1.return_value = b"x"
+        opener = mock.MagicMock()
+        opener.open.return_value = reply
+        clock = iter([0.0, 0.0, 0.0, 1.0, 2.0, 10.0] + [10.0] * 20)
+
+        @request_budget
+        def run():
+            with mock.patch("core.http.build_opener", return_value=opener):
+                return fetch("https://example.com/")
+
+        with mock.patch("core.http.time.monotonic", side_effect=lambda: next(clock)):
+            result = run()
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"], "Maximum scan time reached")
+        self.assertLessEqual(reply.read1.call_count, 3)
+
+    @mock.patch("core.http._validate_public_url", return_value=None)
+    def test_http_error_is_closed(self, _):
+        load_config(overrides={"cache": {"enabled": False}, "http": {"retries": 0}})
+        error = HTTPError("https://example.com/", 404, "Not Found", {}, io.BytesIO(b""))
+        opener = mock.MagicMock()
+        opener.open.side_effect = error
+        with mock.patch("core.http.build_opener", return_value=opener), \
+             mock.patch.object(error, "close") as close:
+            result = fetch("https://example.com/")
+        self.assertEqual(result["status"], 404)
+        close.assert_called_once()
+
+    @mock.patch("core.http._validate_public_url", return_value=None)
+    def test_cache_failure_keeps_good_response(self, _):
+        load_config(overrides={"cache": {"enabled": False}})
+        with mock.patch("core.http.build_opener", return_value=self.response(b"ok")), \
+             mock.patch("core.http.cache.store", side_effect=RuntimeError("disk")):
+            result = fetch("https://example.com/")
+        self.assertTrue(result["ok"])
+        self.assertIsNone(result["error"])
+
+
+class DNSPinning(unittest.TestCase):
+    def test_connection_uses_validated_address_only(self):
+        from core import http as core_http
+
+        answers = iter([
+            [(2, 1, 6, "", ("93.184.216.34", 443))],
+            [(2, 1, 6, "", ("127.0.0.1", 443))],
+        ])
+        with mock.patch("core.http.socket.getaddrinfo", side_effect=lambda *a, **k: next(answers)), \
+             mock.patch("core.http.socket.create_connection") as connect:
+            core_http._pinned_connection(("rebind.example", 443), 5)
+            connect.assert_called_once_with(("93.184.216.34", 443), 5)
+            with self.assertRaises(OSError):
+                core_http._pinned_connection(("rebind.example", 443), 5)
+        self.assertEqual(connect.call_count, 1)
+
+    def test_opener_uses_pinned_connections(self):
+        from core import http as core_http
+
+        req = mock.MagicMock()
+        req.has_proxy.return_value = False
+        req._tunnel_host = None
+        handler = core_http._SafeHTTPSHandler()
+        with mock.patch.object(handler, "do_open") as do_open:
+            handler.https_open(req)
+        self.assertIs(do_open.call_args[0][0], core_http._PinnedHTTPSConnection)
+        handler = core_http._SafeHTTPHandler()
+        with mock.patch.object(handler, "do_open") as do_open:
+            handler.http_open(req)
+        self.assertIs(do_open.call_args[0][0], core_http._PinnedHTTPConnection)
 
 
 if __name__ == "__main__":

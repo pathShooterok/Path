@@ -1,6 +1,8 @@
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, fields
 from datetime import datetime, timezone
 import json
+
+from core.text import strip_controls
 
 
 @dataclass
@@ -13,6 +15,10 @@ class Finding:
     source_type: str = "unknown"
     provider: str = ""
     classification: str = ""
+
+    def __post_init__(self):
+        for field in fields(self):
+            setattr(self, field.name, strip_controls(getattr(self, field.name)))
 
     def to_dict(self):
         return asdict(self)

@@ -1,15 +1,16 @@
 import argparse
+import contextlib
 import re
 import sys
 from pathlib import Path
 
 from core import __version__, cache
-from core.config import get_config, load_config
+from core.config import load_config
 from core.engine import run_trace, run_url_scan
 from output.console import print_banner, print_report
-from output.html_report import save_html
 
 MAX_TARGET_LENGTH = 128
+MAX_URL_LENGTH = 2048
 CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -36,6 +37,8 @@ def _clean_url(value: str) -> str:
     url = (value or "").strip()
     if not url:
         raise ValueError("URL must not be empty")
+    if len(url) > MAX_URL_LENGTH:
+        raise ValueError(f"URL is too long (max {MAX_URL_LENGTH} characters)")
     if CONTROL_CHARS.search(url):
         raise ValueError("URL must not contain control characters")
     if "://" not in url:
@@ -56,11 +59,11 @@ def _write(path: str, text: str, label: str) -> bool:
     return True
 
 
-def _finish(report, json_out, html_out=None) -> int:
+def _finish(report, json_out, html_out=None, stdout=None) -> int:
     print_report(report)
     ok = True
     if json_out == "-":
-        print(report.to_json())
+        print(report.to_json(), file=stdout or sys.stdout)
     elif json_out:
         print()
         ok = _write(json_out, report.to_json(), "JSON") and ok
@@ -96,7 +99,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Path — OSINT & Identity Intelligence",
     )
     parser.add_argument("-V", "--version", action="version", version=f"path {__version__}")
-    parser.add_argument("-url", dest="url", help="Scan a public URL")
+    parser.add_argument("-url", "-u", "--url", dest="url", help="Scan a public URL")
     parser.add_argument("--clear-cache", action="store_true",
                         help="Delete the on-disk request cache and exit")
 
@@ -137,7 +140,8 @@ def main(argv: list[str] | None = None) -> int:
         return e.code if isinstance(e.code, int) else 1
 
     if args.url and args.command == "trace":
-        parser.error("argument -url: not allowed with argument trace")
+        print("[-] argument -url: not allowed with argument trace", file=sys.stderr)
+        return 2
 
     if not args.url and args.command != "trace" and not args.clear_cache:
         parser.print_help()
@@ -146,12 +150,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         load_config(getattr(args, "config", None), _overrides(args))
     except SystemExit as e:
-        print(e.code, file=sys.stderr)
+        print(e.code if str(e.code).startswith("[") else f"[-] {e.code}", file=sys.stderr)
         return 2
 
     if args.clear_cache:
         removed = cache.clear()
-        print(f"[*] Cache cleared ({removed} entries removed from {get_config()['cache']['dir']})")
+        print(f"[*] Cache cleared ({removed} entries removed from {cache.cache_root()})")
         return 0
 
     try:
@@ -165,21 +169,25 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[-] {error}", file=sys.stderr)
         return 2
 
-    print_banner()
     json_out = getattr(args, "json_out", None)
     html_out = getattr(args, "html_out", None)
 
-    try:
-        report = run_url_scan(subject) if args.url else run_trace(subject, only_sources=only)
-    except KeyboardInterrupt:
-        print("\n[-] Interrupted", file=sys.stderr)
-        return 130
-    except Exception as e:
-        kind = "Scan" if args.url else "Trace"
-        print(f"[-] {kind} failed: {e}", file=sys.stderr)
-        return 1
+    real_stdout = sys.stdout
+    log = contextlib.redirect_stdout(sys.stderr) if json_out == "-" else contextlib.nullcontext()
 
-    return _finish(report, json_out, html_out)
+    with log:
+        print_banner()
+        try:
+            report = run_url_scan(subject) if args.url else run_trace(subject, only_sources=only)
+        except KeyboardInterrupt:
+            print("\n[-] Interrupted", file=sys.stderr)
+            return 130
+        except Exception as e:
+            kind = "Scan" if args.url else "Trace"
+            print(f"[-] {kind} failed: {e}", file=sys.stderr)
+            return 1
+
+        return _finish(report, json_out, html_out, stdout=real_stdout)
 
 
 if __name__ == "__main__":

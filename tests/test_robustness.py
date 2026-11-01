@@ -107,8 +107,7 @@ class CLI(unittest.TestCase):
             cache.store("https://a.example/", None, {"ok": True, "status": 200, "final_url": "x",
                                                      "headers": {}, "data": b"hi", "truncated": False})
             self.assertIsNotNone(cache.load("https://a.example/", None))
-            with mock.patch("path.load_config", return_value=None), \
-                 mock.patch("path.get_config", return_value={"cache": {"dir": tmp + "/c"}}):
+            with mock.patch("path.load_config", return_value=None):
                 code, out, _ = run(["--clear-cache"])
             self.assertEqual(code, 0)
             self.assertIn("1 entries", out)
@@ -184,5 +183,164 @@ class Summary(unittest.TestCase):
         self.assertIn("Summary: 2 profiles", render_html(self.report()))
 
 
+class AuditFixes(unittest.TestCase):
+    def setUp(self):
+        load_config(overrides={"cache": {"enabled": False}})
+
+    def test_email_regex_is_not_quadratic(self):
+        import time
+        from extractors.email import extract_emails
+        started = time.monotonic()
+        extract_emails("!a" * 200_000 + "@")
+        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertEqual(extract_emails("x John.Doe+x@mail.example.co.uk y"),
+                         ["John.Doe+x@mail.example.co.uk"])
+
+    def test_findings_strip_terminal_escapes(self):
+        f = finding("text", "a\x1b]52;c;ZXZpbA==\x07b\x9b31m\u202ec", source="https://x.dev/\x1b[2J")
+        self.assertEqual(f.value, "a]52;c;ZXZpbA==b31mc")
+        self.assertEqual(f.source, "https://x.dev/[2J")
+        self.assertEqual(finding("text", "line1\nline2\ttab").value, "line1\nline2\ttab")
+
+    def test_links_with_control_characters_are_dropped(self):
+        from extractors.links import extract_links
+        html = '<a href="https://ok.dev/a">a</a><a href="https://bad.dev/\x1b[31m">b</a>'
+        self.assertEqual(extract_links(html, "https://ok.dev/"), ["https://ok.dev/a"])
+
+    def test_json_stdout_contains_only_json(self):
+        report = new_report("bob")
+        with mock.patch.object(cli, "run_trace", return_value=report):
+            code, out, err = run(["trace", "bob", "--json", "-"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["target"], "bob")
+        self.assertIn("Target: bob", err)
+
+    def test_url_and_trace_together_is_exit_code_2(self):
+        code, _, err = run(["-url", "https://a.dev/", "trace", "bob"])
+        self.assertEqual(code, 2)
+        self.assertIn("not allowed", err)
+
+    def test_url_too_long(self):
+        code, _, err = run(["-url", "https://a.dev/" + "x" * 3000])
+        self.assertEqual(code, 2)
+        self.assertIn("too long", err)
+
+    def test_config_in_working_directory_is_ignored(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "config.json").write_text(json.dumps({"breaches": {"enabled": True}}))
+            previous = os.getcwd()
+            os.chdir(tmp)
+            try:
+                cfg = load_config()
+            finally:
+                os.chdir(previous)
+        self.assertFalse(cfg["breaches"]["enabled"])
+
+    def test_config_section_types_are_validated(self):
+        cfg = copy.deepcopy(DEFAULTS)
+        cfg["trace"] = 1
+        self.assertIn("trace must be a JSON object", " ".join(validate_config(cfg)))
+        cfg = copy.deepcopy(DEFAULTS)
+        cfg["sources"]["bing"]["limit"] = "ten"
+        cfg["cache"]["dir"] = ""
+        text = " ".join(validate_config(cfg))
+        self.assertIn("sources.bing.limit", text)
+        self.assertIn("cache.dir", text)
+
+    def test_local_config_must_be_object(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "config.local.json").write_text("[1, 2]")
+            with mock.patch("core.config.DEFAULT_CONFIG_PATH", Path(tmp) / "config.json"):
+                with self.assertRaises(SystemExit) as ctx:
+                    load_config()
+        self.assertIn("must contain a JSON object", str(ctx.exception.code))
+
+    def test_relative_cache_dir_is_inside_project(self):
+        load_config(overrides={"cache": {"dir": ".path_cache"}})
+        self.assertEqual(cache.cache_root(), cache.PROJECT_ROOT / ".path_cache")
+
+    def test_clear_cache_keeps_unrelated_two_letter_folders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "go").mkdir()
+            load_config(overrides={"cache": {"dir": tmp}})
+            cache.clear()
+            self.assertTrue((Path(tmp) / "go").is_dir())
+
+    def test_technical_email_is_not_a_strong_link(self):
+        from core.correlate import correlate_profiles
+        r = new_report("bob")
+        r.findings = [
+            finding("social", "GitHub: https://github.com/bob", source="https://github.com/bob"),
+            finding("social", "X: https://x.com/bob", source="https://x.com/bob"),
+            finding("email", "support@host.dev", source="https://github.com/bob", classification="technical"),
+            finding("email", "support@host.dev", source="https://x.com/bob", classification="technical"),
+        ]
+        correlate_profiles(r, "bob")
+        self.assertFalse([f for f in r.findings if f.kind == "correlation"])
+
+    def test_linked_pages_limit_counts_failed_fetches(self):
+        from core import engine
+        load_config(overrides={"cache": {"enabled": False}, "scan": {"max_linked_pages": 2}})
+        failing = {"error": "HTTP 404", "final_url": "", "content_type": "", "text": ""}
+        links = [f"https://a.dev/about{i}" for i in range(10)]
+        with mock.patch("core.engine.fetch_url", return_value=failing) as fetch:
+            with contextlib.redirect_stdout(io.StringIO()):
+                engine.scan_linked_pages(links)
+        self.assertEqual(fetch.call_count, 2)
+
+    def test_finding_index_survives_list_replacement(self):
+        from core import engine
+        r = new_report("bob")
+        engine._add_finding(r, finding("text", "one"))
+        r.findings = [finding("text", "two")]
+        engine._add_finding(r, finding("text", "one"))
+        self.assertEqual([f.value for f in r.findings], ["two", "one"])
+
+    def test_discord_code_rejects_trailing_newline(self):
+        from sources import discord
+        with mock.patch("sources.discord.fetch") as fetch:
+            self.assertIsNone(discord.invite_info("abc\n"))
+        fetch.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class AuditFixTests(unittest.TestCase):
+    def test_site_brand_multipart_tld(self):
+        from core.engine import _site_brand
+        self.assertEqual(_site_brand("https://www.bbc.co.uk/news"), "bbc")
+        self.assertEqual(_site_brand("https://github.com/x"), "github")
+
+    def test_add_finding_dedup_and_index(self):
+        from core.engine import _add_finding
+        from core.models import Finding, Report
+        report = Report(target="t", started_at="now", findings=[])
+        make = lambda kind, value, source: Finding(kind=kind, value=value, source=source, source_type="web", confidence="high", evidence="e")
+        _add_finding(report, make("email", "A@x.com", "https://a.example/"))
+        _add_finding(report, make("email", "a@x.com", "https://b.example/"))
+        _add_finding(report, make("link", "https://x.example", "https://a.example/#frag"))
+        _add_finding(report, make("link", "https://x.example", "https://a.example/"))
+        _add_finding(report, make("link", "https://y.example", "https://a.example/"))
+        self.assertEqual(len(report.findings), 3)
+
+    def test_cache_load_survives_broken_payload(self):
+        import json, tempfile
+        from pathlib import Path
+        from core import cache
+        from core.config import load_config
+        with tempfile.TemporaryDirectory() as tmp:
+            load_config(None, {"cache": {"enabled": True, "dir": tmp}})
+            path = cache._path("https://example.com/", None)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"stored_at": 9999999999}), encoding="utf-8")
+            self.assertIsNone(cache.load("https://example.com/", None))
+            path.write_text("[1, 2]", encoding="utf-8")
+            self.assertIsNone(cache.load("https://example.com/", None))
+
+    def test_result_key_keeps_path_case(self):
+        from sources import _result_key
+        self.assertNotEqual(_result_key("https://a.com/Abc"), _result_key("https://a.com/abc"))
+        self.assertEqual(_result_key("https://A.com/x/"), _result_key("https://a.com/x"))
