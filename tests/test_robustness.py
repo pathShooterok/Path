@@ -344,3 +344,69 @@ class AuditFixTests(unittest.TestCase):
         from sources import _result_key
         self.assertNotEqual(_result_key("https://a.com/Abc"), _result_key("https://a.com/abc"))
         self.assertEqual(_result_key("https://A.com/x/"), _result_key("https://a.com/x"))
+
+
+class RepeatCleanupTests(unittest.TestCase):
+    def _report(self, findings):
+        from core.models import Report
+        return Report(target="durov", started_at="now", findings=findings)
+
+    def _f(self, kind, value, source):
+        from core.models import Finding
+        return Finding(kind=kind, value=value, source=source, evidence="e", confidence="medium", source_type="social_profile")
+
+    def _clean(self, findings):
+        from core.cleanup import clean_report
+        from core.config import load_config
+        load_config(None, {"cache": {"enabled": False}})
+        report = self._report(findings)
+        clean_report(report)
+        return report.findings
+
+    def test_og_title_repeating_title_is_dropped(self):
+        items = self._clean([
+            self._f("linked_title", "Pavel Durov (@durov) / X", "https://x.com/durov"),
+            self._f("linked_og_title", "Pavel Durov (@durov) on X", "https://x.com/durov"),
+        ])
+        self.assertEqual([f.kind for f in items], ["linked_title"])
+
+    def test_different_og_title_is_kept(self):
+        items = self._clean([
+            self._f("linked_title", "Telegram: View @Durov", "https://t.me/Durov"),
+            self._f("linked_og_title", "Pavel Durov", "https://t.me/Durov"),
+        ])
+        self.assertEqual(len(items), 2)
+
+    def test_search_result_for_listed_profile_is_dropped(self):
+        items = self._clean([
+            self._f("social", "X: https://x.com/durov", "https://x.com/durov"),
+            self._f("web_result", "Pavel Durov (@durov) / X", "https://x.com/durov"),
+            self._f("web_result", "Pavel Durov - Wikipedia", "https://en.wikipedia.org/wiki/Pavel_Durov"),
+        ])
+        self.assertEqual([f.kind for f in items], ["social", "web_result"])
+
+    def test_merged_text_block_is_cut_before_next_block(self):
+        first = "Pavel Durov @durov Nov 25 He paid $1,000,000 for @liar and I think he is trustworthy " \
+                "Pavel Durov @durov Nov 24 Someone offered me $1M for the @liar username but it'…"
+        second = "Pavel Durov @durov Nov 24 Someone offered me $1M for the @liar username on Telegram"
+        items = self._clean([
+            self._f("linked_text", first, "https://x.com/durov"),
+            self._f("linked_text", second, "https://x.com/durov"),
+        ])
+        self.assertEqual(len(items), 2)
+        self.assertNotIn("Nov 24", items[0].value)
+        self.assertIn("Nov 25", items[0].value)
+
+    def test_boilerplate_and_dangling_titles_are_junk(self):
+        items = self._clean([
+            self._f("linked_description", "GitHub is where durov builds software.", "https://github.com/durov"),
+            self._f("linked_og_title", "Durov -", "https://habr.com/ru/users/Durov/"),
+        ])
+        self.assertEqual(items, [])
+
+    def test_site_own_accounts_are_recognised(self):
+        from core.engine import _is_site_account
+        self.assertTrue(_is_site_account("Habr_com", "habr"))
+        self.assertTrue(_is_site_account("habr", "habr"))
+        self.assertFalse(_is_site_account("habrfan", "habr"))
+        self.assertFalse(_is_site_account("durov", "habr"))

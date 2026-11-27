@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.2
+- Cleanup removes more repeats: an og title/description that says the same as the page title, search results for a profile that is already listed, and text blocks that swallowed the next block
+- Titles with a dangling separator ("Durov -") and GitHub's "is where ... builds software" line are treated as junk
+- A site's own accounts found on its pages (for example `habr_com` on habr.com) are no longer listed as findings
+- README rewritten, shorter
+- 134 tests
+
 ## 0.5.1
 - Fixed: duplicate-finding check no longer re-normalizes every finding on each insert (was quadratic on big pages)
 - Fixed: a damaged cache file no longer crashes a run, it is treated as a cache miss

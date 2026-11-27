@@ -1,3 +1,4 @@
+import re
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse, urlunparse
 
@@ -285,6 +286,12 @@ def _host_matches(url: str, domains: tuple) -> bool:
     return any(host == d or host.endswith("." + d) for d in domains)
 
 
+def _is_site_account(username: str, brand: str) -> bool:
+    plain = re.sub(r"[^a-z0-9]", "", username.lower())
+    return plain == brand or plain.startswith(brand) and plain[len(brand):] in (
+        "com", "ru", "org", "net", "io", "official", "app", "team", "support", "news", "hq")
+
+
 def _site_brand(url: str) -> str:
     parts = _host(url).split(".")
     if len(parts) >= 3 and parts[-2] in ("co", "com", "org", "net", "gov", "edu", "ac") and len(parts[-1]) == 2:
@@ -301,7 +308,7 @@ def _add_social_findings(report, links, source, source_type, linked=False, targe
         profiles = [p for p in profiles if p["platform"] != own["platform"]]
     if outbound_only:
         brand = _site_brand(source)
-        profiles = [p for p in profiles if brand and p["username"].lower() != brand]
+        profiles = [p for p in profiles if brand and not _is_site_account(p["username"], brand)]
     profiles = profiles[:MAX_SOCIAL_PER_PAGE]
     kind = "linked_social" if linked else "social"
 
