@@ -71,39 +71,24 @@ def _finding_keys(finding):
     return keys
 
 
-def _index_state(report):
-    findings = report.findings
-
-    return (
-        id(findings),
-        len(findings),
-        id(findings[-1]) if findings else None,
-    )
-
-
 def _add_finding(report, finding):
-    index = report.__dict__.get("_finding_index")
-
-    if index is None or index[0] != _index_state(report):
-        keys = set()
+    if report.seen_count != len(report.findings):
+        report.seen_keys = set()
 
         for existing in report.findings:
-            keys.update(_finding_keys(existing))
+            report.seen_keys.update(_finding_keys(existing))
 
-        index = (_index_state(report), keys)
-
-    keys = index[1]
     new_keys = _finding_keys(finding)
 
     if finding.kind == "email":
-        if new_keys[1] in keys:
+        if new_keys[1] in report.seen_keys:
             return
-    elif new_keys[0] in keys:
+    elif new_keys[0] in report.seen_keys:
         return
 
     report.findings.append(finding)
-    keys.update(new_keys)
-    report.__dict__["_finding_index"] = (_index_state(report), keys)
+    report.seen_keys.update(new_keys)
+    report.seen_count = len(report.findings)
 
 
 def _add_metadata_findings(

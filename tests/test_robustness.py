@@ -293,9 +293,9 @@ class AuditFixes(unittest.TestCase):
         from core import engine
         r = new_report("bob")
         engine._add_finding(r, finding("text", "one"))
-        r.findings = [finding("text", "two")]
+        r.findings = [finding("text", "two"), finding("text", "three")]
         engine._add_finding(r, finding("text", "one"))
-        self.assertEqual([f.value for f in r.findings], ["two", "one"])
+        self.assertEqual([f.value for f in r.findings], ["two", "three", "one"])
 
     def test_discord_code_rejects_trailing_newline(self):
         from sources import discord
@@ -303,9 +303,6 @@ class AuditFixes(unittest.TestCase):
             self.assertIsNone(discord.invite_info("abc\n"))
         fetch.assert_not_called()
 
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class AuditFixTests(unittest.TestCase):
@@ -409,3 +406,7 @@ class RepeatCleanupTests(unittest.TestCase):
         self.assertTrue(_is_site_account("habr", "habr"))
         self.assertFalse(_is_site_account("habrfan", "habr"))
         self.assertFalse(_is_site_account("durov", "habr"))
+
+
+if __name__ == "__main__":
+    unittest.main()

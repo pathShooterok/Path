@@ -84,7 +84,7 @@ Personal overrides go into `config.local.json` next to it. It is ignored by git.
 
 - A found username is not proof that the profile belongs to the person you are looking for. PATH shows how strong the evidence is, you decide what it means.
 - Before a trace starts, PATH prints which outside services will get the target. Requests are limited by number, size and time.
-- Only public http(s) addresses are fetched. Local and private addresses are blocked, also after redirects.
+- Only public http(s) addresses are fetched. Local and private addresses are blocked, also after redirects. If you use a proxy (`HTTP_PROXY`, `HTTPS_PROXY`), the proxy opens the connection and PATH can only check the address it resolves itself, so this protection is weaker. Don't run PATH through a proxy you don't trust.
 - Bing and Google sometimes return captchas or empty pages to scripts. PATH says so and goes on with the other sources. Google is off by default.
 - Some sites block automated requests. They show up as `blocked` in the output.
 - Private accounts and anything behind a login are not covered.

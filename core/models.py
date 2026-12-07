@@ -1,4 +1,4 @@
-from dataclasses import dataclass, asdict, fields
+from dataclasses import dataclass, asdict, field, fields
 from datetime import datetime, timezone
 import json
 
@@ -17,8 +17,8 @@ class Finding:
     classification: str = ""
 
     def __post_init__(self):
-        for field in fields(self):
-            setattr(self, field.name, strip_controls(getattr(self, field.name)))
+        for item in fields(self):
+            setattr(self, item.name, strip_controls(getattr(self, item.name)))
 
     def to_dict(self):
         return asdict(self)
@@ -29,6 +29,8 @@ class Report:
     target: str
     started_at: str
     findings: list[Finding]
+    seen_keys: set = field(default_factory=set, repr=False, compare=False)
+    seen_count: int = field(default=0, repr=False, compare=False)
 
     def to_json(self):
         from core import __version__
