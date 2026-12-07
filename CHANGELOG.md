@@ -5,6 +5,7 @@
 - Titles with a dangling separator ("Durov -") and GitHub's "is where ... builds software" line are treated as junk
 - A site's own accounts found on its pages (for example `habr_com` on habr.com) are no longer listed as findings
 - README rewritten, shorter
+- Code style made uniform, comments and docstrings removed, unused imports dropped
 - 134 tests
 
 ## 0.5.1

@@ -1,7 +1,6 @@
 import json
 import re
 from html.parser import HTMLParser
-from urllib.parse import urlparse
 
 
 USERNAME_RE = re.compile(

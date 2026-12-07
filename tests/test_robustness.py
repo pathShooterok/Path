@@ -328,7 +328,6 @@ class AuditFixTests(unittest.TestCase):
 
     def test_cache_load_survives_broken_payload(self):
         import json, tempfile
-        from pathlib import Path
         from core import cache
         from core.config import load_config
         with tempfile.TemporaryDirectory() as tmp:

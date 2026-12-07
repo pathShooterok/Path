@@ -35,34 +35,25 @@ from extractors.public_identity import (
     extract_text_blocks,
     extract_usernames,
     extract_name_candidates,
-    extract_social_links,
     extract_structured_names,
 )
 
 
 def _normalize_url(url: str) -> str:
-    """Normalize URL for deduplication: lowercase scheme/host, remove default ports,
-    remove fragment. Preserve path and query exactly as-is."""
     try:
         parsed = urlparse(url)
         scheme = parsed.scheme.lower()
         netloc = parsed.netloc.lower()
-        # Remove default ports (handle IPv6: [::1]:80 -> [::1])
         if netloc.startswith("["):
-            # IPv6: [host]:port
             if scheme == "http" and netloc.endswith("]:80"):
                 netloc = netloc[:-4] + "]"
             elif scheme == "https" and netloc.endswith("]:443"):
                 netloc = netloc[:-5] + "]"
         else:
-            # IPv4 or hostname
             if (scheme == "http" and netloc.endswith(":80")) or (scheme == "https" and netloc.endswith(":443")):
                 netloc = netloc.rsplit(":", 1)[0]
-        # Preserve path exactly (including trailing slash)
         path = parsed.path
-        # Preserve query exactly (no sorting)
         query = parsed.query
-        # Reconstruct without fragment
         normalized = urlunparse((scheme, netloc, path, parsed.params, query, ""))
         return normalized
     except Exception:
@@ -71,31 +62,45 @@ def _normalize_url(url: str) -> str:
 
 def _finding_keys(finding):
     source = _normalize_url(finding.source) if finding.source else finding.source
+
     keys = [(finding.kind, finding.value, source)]
+
     if finding.kind == "email":
         keys.append(("email", finding.value.lower()))
+
     return keys
 
 
 def _index_state(report):
     findings = report.findings
-    return (id(findings), len(findings), id(findings[-1]) if findings else None)
+
+    return (
+        id(findings),
+        len(findings),
+        id(findings[-1]) if findings else None,
+    )
 
 
 def _add_finding(report, finding):
     index = report.__dict__.get("_finding_index")
+
     if index is None or index[0] != _index_state(report):
         keys = set()
+
         for existing in report.findings:
             keys.update(_finding_keys(existing))
+
         index = (_index_state(report), keys)
+
     keys = index[1]
     new_keys = _finding_keys(finding)
+
     if finding.kind == "email":
         if new_keys[1] in keys:
             return
     elif new_keys[0] in keys:
         return
+
     report.findings.append(finding)
     keys.update(new_keys)
     report.__dict__["_finding_index"] = (_index_state(report), keys)
@@ -271,6 +276,7 @@ def _add_identity_findings(
 
 
 MAX_SOCIAL_PER_PAGE = 20
+COMPOUND_ZONES = ("co", "com", "org", "net", "gov", "edu", "ac")
 
 
 def _host(url: str) -> str:
@@ -288,27 +294,47 @@ def _host_matches(url: str, domains: tuple) -> bool:
 
 def _is_site_account(username: str, brand: str) -> bool:
     plain = re.sub(r"[^a-z0-9]", "", username.lower())
-    return plain == brand or plain.startswith(brand) and plain[len(brand):] in (
-        "com", "ru", "org", "net", "io", "official", "app", "team", "support", "news", "hq")
+
+    if plain == brand:
+        return True
+
+    suffixes = ("com", "ru", "org", "net", "io", "official", "app", "team", "support", "news", "hq")
+
+    return plain.startswith(brand) and plain[len(brand):] in suffixes
 
 
 def _site_brand(url: str) -> str:
     parts = _host(url).split(".")
-    if len(parts) >= 3 and parts[-2] in ("co", "com", "org", "net", "gov", "edu", "ac") and len(parts[-1]) == 2:
+
+    if len(parts) >= 3 and len(parts[-1]) == 2 and parts[-2] in COMPOUND_ZONES:
         return parts[-3]
+
     return parts[-2] if len(parts) >= 2 else ""
 
 
-def _add_social_findings(report, links, source, source_type, linked=False, target=None,
-                         outbound_only=False):
+def _add_social_findings(
+    report,
+    links,
+    source,
+    source_type,
+    linked=False,
+    target=None,
+    outbound_only=False,
+):
     profiles = extract_social_profiles(links)
 
-    own = parse_social_url(source) if outbound_only else None
-    if own:
-        profiles = [p for p in profiles if p["platform"] != own["platform"]]
     if outbound_only:
+        own = parse_social_url(source)
+
+        if own:
+            profiles = [p for p in profiles if p["platform"] != own["platform"]]
+
         brand = _site_brand(source)
-        profiles = [p for p in profiles if brand and not _is_site_account(p["username"], brand)]
+        profiles = [
+            p for p in profiles
+            if brand and not _is_site_account(p["username"], brand)
+        ]
+
     profiles = profiles[:MAX_SOCIAL_PER_PAGE]
     kind = "linked_social" if linked else "social"
 
@@ -316,6 +342,7 @@ def _add_social_findings(report, links, source, source_type, linked=False, targe
         level = match_level(profile["username"], target) if target else "none"
         evidence = "Public social-media profile link extracted from page"
         confidence = "high"
+
         if target:
             evidence = f"Profile username '{profile['username']}' vs target: {level}"
             confidence = confidence_for(level) if level != "none" else "low"
@@ -426,8 +453,15 @@ def run_trace(target: str, only_sources: list[str] | None = None):
 
 def _github_fields(data):
     blog = data.get("blog") or ""
+
     if blog and not blog.startswith("http"):
         blog = "https://" + blog
+
+    links = []
+
+    if data.get("twitter_username"):
+        links.append(f"https://x.com/{data['twitter_username']}")
+
     return {
         "name": data.get("name"),
         "bio": data.get("bio"),
@@ -435,7 +469,7 @@ def _github_fields(data):
         "company": data.get("company"),
         "website": blog,
         "email": data.get("email"),
-        "links": [f"https://x.com/{data['twitter_username']}"] if data.get("twitter_username") else [],
+        "links": links,
     }
 
 
@@ -444,10 +478,20 @@ def _add_profile_fields(report, profile, fields, source_type, confidence, extra_
     platform = profile["platform"]
 
     def add(kind, value, label, level=confidence):
-        if value:
-            _add_finding(report, Finding(kind=kind, value=value, source=url,
-                                         evidence=f"{label} from {platform} public profile",
-                                         confidence=level, source_type=source_type))
+        if not value:
+            return
+
+        _add_finding(
+            report,
+            Finding(
+                kind=kind,
+                value=value,
+                source=url,
+                evidence=f"{label} from {platform} public profile",
+                confidence=level,
+                source_type=source_type,
+            ),
+        )
 
     add("name", fields.get("name"), "Display name")
     add("text", fields.get("bio"), "Bio")
@@ -455,21 +499,28 @@ def _add_profile_fields(report, profile, fields, source_type, confidence, extra_
     add("text", fields.get("company"), "Company")
 
     website = fields.get("website")
+
     if website:
         if not website.startswith("http"):
             website = "https://" + website
+
         add("link", website, "Website")
 
     emails = []
+
     if fields.get("email"):
         emails.append(fields["email"])
+
     emails.extend(extract_emails(fields.get("bio") or ""))
+
     if emails:
         _add_email_findings(report, list(dict.fromkeys(emails)), url, source_type, confidence)
 
     links = list(extra_links) + list(fields.get("links") or [])
+
     if fields.get("bio"):
         links.extend(item["url"] for item in find_social_in_text(fields["bio"]))
+
     if links:
         _add_social_findings(report, links, url, source_type, linked=True)
 
@@ -518,96 +569,163 @@ def _probe_known_platforms(report, target):
 def _add_discord_invites(report):
     if not discord_source.enabled():
         return
+
     limit = get_config()["scan"].get("max_discord_invites", 3)
     seen = []
+
     for finding in list(report.findings):
         if len(seen) >= limit:
             break
+
         if finding.kind not in ("social", "linked_social"):
             continue
+
         parsed = parse_social_url(finding.value.split(": ", 1)[-1])
+
         if not parsed or parsed["platform"] != "Discord" or parsed.get("kind") != "invite":
             continue
+
         if parsed["username"] in seen:
             continue
+
         seen.append(parsed["username"])
 
         info = discord_source.invite_info(parsed["username"])
+
         if not info:
             continue
+
         url = parsed["url"]
+
         if info.get("server"):
             members = f" ({info['members']} members)" if info.get("members") else ""
-            _add_finding(report, Finding(
-                kind="text", value=f"Discord server: {info['server']}{members}", source=url,
-                evidence="Public Discord invite metadata", confidence="medium",
-                source_type="discord_invite"))
+
+            _add_finding(
+                report,
+                Finding(
+                    kind="text",
+                    value=f"Discord server: {info['server']}{members}",
+                    source=url,
+                    evidence="Public Discord invite metadata",
+                    confidence="medium",
+                    source_type="discord_invite",
+                ),
+            )
+
         if info.get("description"):
-            _add_finding(report, Finding(
-                kind="text", value=info["description"], source=url,
-                evidence="Discord server description", confidence="low",
-                source_type="discord_invite"))
+            _add_finding(
+                report,
+                Finding(
+                    kind="text",
+                    value=info["description"],
+                    source=url,
+                    evidence="Discord server description",
+                    confidence="low",
+                    source_type="discord_invite",
+                ),
+            )
+
         if info.get("inviter"):
             label = info["inviter"]
+
             if info.get("inviter_name"):
                 label = f"{info['inviter_name']} (@{info['inviter']})"
-            _add_finding(report, Finding(
-                kind="name", value=label, source=url,
-                evidence="Discord account that created the invite", confidence="medium",
-                source_type="discord_invite"))
+
+            _add_finding(
+                report,
+                Finding(
+                    kind="name",
+                    value=label,
+                    source=url,
+                    evidence="Discord account that created the invite",
+                    confidence="medium",
+                    source_type="discord_invite",
+                ),
+            )
 
 
 def _add_breach_findings(report):
     if not breach_source.enabled():
         return
+
     cfg = get_config()["breaches"]
     emails = []
+
     for finding in report.findings:
-        if finding.kind != "email" or finding.value.lower() in [e.lower() for e in emails]:
+        if finding.kind != "email":
             continue
+
+        if finding.value.lower() in [e.lower() for e in emails]:
+            continue
+
         if cfg.get("only_personal", True) and finding.classification != "personal_candidate":
             continue
+
         emails.append(finding.value)
-    emails = emails[: cfg.get("max_emails", 3)]
+
+    emails = emails[:cfg.get("max_emails", 3)]
+
     if not emails:
         return
 
     print(f"[*] Checking {len(emails)} email(s) against public breach index (XposedOrNot)")
+
     sources = {f.value.lower(): f.source for f in report.findings if f.kind == "email"}
+
     for email, result in breach_source.check_emails(emails).items():
         source = sources.get(email.lower(), "")
         status = result["status"]
+
         if status == "limited":
             print("[-] XposedOrNot rate limit reached, try again later")
             break
+
         if status == "error":
             print(f"[-] Breach check failed for {email}: {result.get('error')}")
             continue
+
         if status == "none":
             continue
 
         breaches = result["breaches"]
-        names = ", ".join(f"{b['name']} ({b['year']})" if b["year"] else b["name"] for b in breaches[:8])
+        names = ", ".join(
+            f"{b['name']} ({b['year']})" if b["year"] else b["name"]
+            for b in breaches[:8]
+        )
         more = f" and {len(breaches) - 8} more" if len(breaches) > 8 else ""
         classes = sorted({c for b in breaches for c in b["classes"]})
+
         evidence = "Email appears in public breach index (names only, no leaked data is fetched)"
+
         if classes:
             evidence += "; exposed data types: " + ", ".join(classes[:10])
-        _add_finding(report, Finding(
-            kind="breach", value=f"{email}: {len(breaches)} breach(es): {names}{more}",
-            source=source, evidence=evidence, confidence="medium", source_type="breach_index"))
+
+        _add_finding(
+            report,
+            Finding(
+                kind="breach",
+                value=f"{email}: {len(breaches)} breach(es): {names}{more}",
+                source=source,
+                evidence=evidence,
+                confidence="medium",
+                source_type="breach_index",
+            ),
+        )
 
 
 def _scan_profiles(report, target, profiles, trace_cfg):
     minimum = trace_cfg["min_profile_match"]
     rank = {"exact": 0, "normalized": 1, "partial": 2}
-    chosen, seen = [], set()
+    chosen = []
+    seen = set()
 
     for level, profile in sorted(profiles, key=lambda x: rank.get(x[0], 9)):
         if not match_at_least(level, minimum) or profile["url"] in seen:
             continue
+
         seen.add(profile["url"])
         chosen.append(profile)
+
         if len(chosen) >= trace_cfg["max_profiles"]:
             break
 
@@ -615,18 +733,22 @@ def _scan_profiles(report, target, profiles, trace_cfg):
         return
 
     workers = max(1, min(get_config()["profiles"].get("workers", 6), len(chosen)))
+
     with ThreadPoolExecutor(max_workers=workers) as pool:
         pages = list(pool.map(lambda item: fetch_url(item["url"]), chosen))
 
     for profile, page in zip(chosen, pages):
         print(f"[*] Reading profile: {profile['platform']} / {strip_controls(profile['username'])}")
+
         if page.get("error") or not page.get("text"):
             print(f"[-] Profile not readable: {page.get('error') or 'empty'}")
             continue
+
         if "text/html" not in page.get("content_type", "").lower():
             continue
 
         final_url = page.get("final_url", profile["url"])
+
         _analyze_page(report, page["text"], final_url, "social_profile", "medium", linked=True)
 
 
@@ -772,7 +894,6 @@ def run_url_scan(url: str):
         "medium",
     )
 
-    # Pre-populate seen with the main URL to avoid re-scanning it
     seen = {_normalize_url(final_url)}
 
     always = set()

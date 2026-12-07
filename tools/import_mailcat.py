@@ -162,12 +162,6 @@ def get_functions(tree):
 
 
 def get_global_values(tree):
-    """
-    Collect useful domain-like values from module-level
-    variables. This handles things such as:
-        _MSA_DOMAINS = [...]
-        someDomain = "yahoo.com"
-    """
 
     result = {}
 
