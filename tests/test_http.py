@@ -1,6 +1,8 @@
 import io
 import sys
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 from urllib.error import HTTPError, URLError
@@ -13,6 +15,7 @@ from core.http import (
     _release_response_bytes,
     _reserve_response_bytes,
     _take_request_slot,
+    bind_context,
     _validate_public_url,
     fetch,
     request_budget,
@@ -87,6 +90,58 @@ class URLValidation(unittest.TestCase):
 
         with mock.patch("core.http.time.monotonic", side_effect=[100.0, 102.0]):
             check_deadline()
+
+
+class BudgetIsolation(unittest.TestCase):
+    def setUp(self):
+        load_config(overrides={"http": {"max_requests_per_run": 2}})
+
+    def test_parallel_runs_keep_separate_counters(self):
+        ready = threading.Barrier(2)
+        outcomes = []
+
+        @request_budget
+        def run():
+            ready.wait(timeout=5)
+            first = _take_request_slot()
+            second = _take_request_slot()
+            third = _take_request_slot()
+            outcomes.append((first, second, third))
+
+        threads = [threading.Thread(target=run) for _ in range(2)]
+
+        with mock.patch("builtins.print"):
+            for thread in threads:
+                thread.start()
+
+            for thread in threads:
+                thread.join()
+
+        self.assertEqual(len(outcomes), 2)
+
+        for first, second, third in outcomes:
+            self.assertIsNone(first)
+            self.assertIsNone(second)
+            self.assertEqual(third, "Maximum HTTP requests per scan reached")
+
+    def test_budget_reaches_pool_threads_only_when_bound(self):
+        @request_budget
+        def run():
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                bound = pool.submit(bind_context(_take_request_slot)).result()
+                bound_again = pool.submit(bind_context(_take_request_slot)).result()
+                bound_over = pool.submit(bind_context(_take_request_slot)).result()
+                unbound = pool.submit(_take_request_slot).result()
+
+            return bound, bound_again, bound_over, unbound
+
+        with mock.patch("builtins.print"):
+            bound, bound_again, bound_over, unbound = run()
+
+        self.assertIsNone(bound)
+        self.assertIsNone(bound_again)
+        self.assertEqual(bound_over, "Maximum HTTP requests per scan reached")
+        self.assertIsNone(unbound)
 
 
 class FetchBody(unittest.TestCase):

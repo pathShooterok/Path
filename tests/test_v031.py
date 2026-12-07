@@ -6,7 +6,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core import engine
+from core import engine, findings
 from core.cleanup import clean_report
 from core.config import load_config
 from core.models import Finding, new_report
@@ -163,7 +163,7 @@ class Discord(unittest.TestCase):
         info = {"code": "abc", "server": "Boba Club", "description": None, "members": 42,
                 "inviter": "boba", "inviter_name": "Boba"}
         with mock.patch("sources.discord.invite_info", return_value=info):
-            engine._add_discord_invites(report)
+            findings.add_discord_invites(report)
         got = {(f.kind, f.value) for f in report.findings}
         self.assertIn(("text", "Discord server: Boba Club (42 members)"), got)
         self.assertIn(("name", "Boba (@boba)"), got)
@@ -172,11 +172,11 @@ class Discord(unittest.TestCase):
         report = new_report("boba")
         report.findings.append(finding("social", "Discord: https://discord.com/users/123456789012345678"))
         with mock.patch("sources.discord.invite_info") as call:
-            engine._add_discord_invites(report)
+            findings.add_discord_invites(report)
             call.assert_not_called()
         report.findings.append(finding("social", "Discord: https://discord.gg/abc"))
         with mock.patch("sources.discord.invite_info", return_value=None):
-            engine._add_discord_invites(report)
+            findings.add_discord_invites(report)
         self.assertEqual(len(report.findings), 2)
 
 
@@ -190,7 +190,7 @@ class Noise(unittest.TestCase):
 
     def test_site_own_accounts_are_not_reported(self):
         report = new_report("phew")
-        engine._add_social_findings(
+        findings.add_social_findings(
             report,
             ["https://t.me/pikabu", "https://vk.com/pikabu", "https://x.com/CH6RG3"],
             "https://pikabu.ru/@Phew", "profile_probe", linked=True, outbound_only=True)
@@ -225,5 +225,5 @@ class Noise(unittest.TestCase):
             report = engine.run_trace("phew")
         urls = [f.source for f in report.findings if f.kind == "web_result"]
         self.assertEqual(urls, ["https://example.dev/phew-blog"])
-        self.assertTrue(engine._host_matches("https://en.wiktionary.org/wiki/x", ("wiktionary.org",)))
-        self.assertFalse(engine._host_matches("https://notwiktionary.org/", ("wiktionary.org",)))
+        self.assertTrue(findings.host_matches("https://en.wiktionary.org/wiki/x", ("wiktionary.org",)))
+        self.assertFalse(findings.host_matches("https://notwiktionary.org/", ("wiktionary.org",)))

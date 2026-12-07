@@ -5,7 +5,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from core.config import get_config
-from core.http import fetch, decode_body
+from core.http import bind_context, fetch, decode_body
 
 PAGE_PROBES = {
     "GitHub": {"url": "https://github.com/{u}", "valid": r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$"},
@@ -289,7 +289,7 @@ def probe_profiles(username: str, platforms: list[str] | None = None) -> list[di
     workers = max(1, min(cfg.get("workers", 6), len(jobs)))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [
-            pool.submit(_probe_platform, name, spec, username, variants, delay)
+            pool.submit(bind_context(_probe_platform), name, spec, username, variants, delay)
             for name, spec in jobs
         ]
         outcomes = [future.result() for future in futures]

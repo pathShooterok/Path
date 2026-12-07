@@ -368,7 +368,7 @@ def translit(value: str) -> str:
     return "".join(_TRANSLIT.get(ch, ch) for ch in value.lower())
 
 
-def _norm(value: str) -> str:
+def normalize_name(value: str) -> str:
     return re.sub(r"[^a-z0-9]", "", translit(value.lstrip("@")))
 
 
@@ -378,7 +378,7 @@ def match_level(username: str, target: str) -> str:
         return "none"
     if u == t:
         return "exact"
-    un, tn = _norm(u), _norm(t)
+    un, tn = normalize_name(u), normalize_name(t)
     if un and un == tn:
         return "normalized"
     if tn and len(tn) >= 4 and (tn in un or un in tn):

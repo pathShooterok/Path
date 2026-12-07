@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.3
+- Building findings moved out of `core/engine.py` into the new `core/findings.py`; the engine now only describes the order of steps
+- Long functions split into smaller ones (`run_url_scan`, `run_trace`, identity and Discord invite findings, breach findings)
+- The request budget belongs to one run instead of module globals, so two runs in one process no longer share counters; worker threads get it through `bind_context`
+- `normalize_name` is public in `extractors.social` instead of the private `_norm`
+- `_normalize_url` catches only `ValueError`
+- 136 tests
+
 ## 0.5.2
 - Cleanup removes more repeats: an og title/description that says the same as the page title, search results for a profile that is already listed, and text blocks that swallowed the next block
 - Titles with a dangling separator ("Durov -") and GitHub's "is where ... builds software" line are treated as junk

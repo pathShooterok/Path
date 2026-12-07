@@ -4,6 +4,7 @@ import random
 import socket
 import threading
 import time
+from contextvars import ContextVar, copy_context
 from functools import wraps
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -18,94 +19,125 @@ CHUNK_SIZE = 64 * 1024
 NON_PUBLIC_ERROR = "Requests to non-public IP addresses are not allowed"
 DEADLINE_ERROR = "Maximum scan time reached"
 
-_budget_lock = threading.Lock()
-_budget_active = False
-_budget_requests = 0
-_budget_bytes = 0
-_budget_deadline = 0.0
-_budget_max_requests = 0
-_budget_max_bytes = 0
+class RunBudget:
+    def __init__(self, max_requests: int, max_bytes: int, seconds: int):
+        self.lock = threading.Lock()
+        self.max_requests = max_requests
+        self.max_bytes = max_bytes
+        self.deadline = time.monotonic() + seconds
+        self.requests = 0
+        self.used_bytes = 0
+
+
+_current_budget: ContextVar[RunBudget | None] = ContextVar("path_run_budget", default=None)
 
 
 def request_budget(function):
     @wraps(function)
     def wrapped(*args, **kwargs):
-        global _budget_active, _budget_requests, _budget_bytes
-        global _budget_deadline, _budget_max_requests, _budget_max_bytes
         cfg = get_config()["http"]
-        with _budget_lock:
-            _budget_active = True
-            _budget_requests = 0
-            _budget_bytes = 0
-            _budget_deadline = time.monotonic() + max(1, int(cfg.get("max_run_seconds", 120)))
-            _budget_max_requests = max(1, int(cfg.get("max_requests_per_run", 100)))
-            _budget_max_bytes = max(1, int(cfg.get("max_total_response_bytes", 20 * 1024 * 1024)))
+        budget = RunBudget(
+            max(1, int(cfg.get("max_requests_per_run", 100))),
+            max(1, int(cfg.get("max_total_response_bytes", 20 * 1024 * 1024))),
+            max(1, int(cfg.get("max_run_seconds", 120))),
+        )
+        token = _current_budget.set(budget)
+
         try:
             return function(*args, **kwargs)
         finally:
-            with _budget_lock:
-                requests = _budget_requests
-                response_bytes = _budget_bytes
-                max_requests = _budget_max_requests
-                max_bytes = _budget_max_bytes
-                _budget_active = False
-            print(f"[*] Network budget used: {requests}/{max_requests} requests, "
-                  f"{response_bytes}/{max_bytes} response bytes")
+            _current_budget.reset(token)
+
+            with budget.lock:
+                requests = budget.requests
+                used_bytes = budget.used_bytes
+
+            print(
+                f"[*] Network budget used: {requests}/{budget.max_requests} requests, "
+                f"{used_bytes}/{budget.max_bytes} response bytes"
+            )
+
     return wrapped
 
 
+def bind_context(function):
+    context = copy_context()
+
+    def run(*args, **kwargs):
+        return context.run(function, *args, **kwargs)
+
+    return run
+
+
 def _take_request_slot() -> str | None:
-    global _budget_requests
-    with _budget_lock:
-        if not _budget_active:
-            return None
-        if time.monotonic() >= _budget_deadline:
+    budget = _current_budget.get()
+
+    if budget is None:
+        return None
+
+    with budget.lock:
+        if time.monotonic() >= budget.deadline:
             return DEADLINE_ERROR
-        if _budget_requests >= _budget_max_requests:
+
+        if budget.requests >= budget.max_requests:
             return "Maximum HTTP requests per scan reached"
-        _budget_requests += 1
+
+        budget.requests += 1
+
     return None
 
 
 def _request_timeout(timeout: float) -> float:
-    with _budget_lock:
-        if not _budget_active:
-            return timeout
-        remaining = _budget_deadline - time.monotonic()
-        return min(timeout, max(0.001, remaining))
+    budget = _current_budget.get()
+
+    if budget is None:
+        return timeout
+
+    return min(timeout, max(0.001, budget.deadline - time.monotonic()))
 
 
 def _deadline_passed() -> bool:
-    with _budget_lock:
-        return _budget_active and time.monotonic() >= _budget_deadline
+    budget = _current_budget.get()
+
+    return budget is not None and time.monotonic() >= budget.deadline
 
 
 def _sleep(seconds: float) -> None:
-    with _budget_lock:
-        if _budget_active:
-            seconds = min(seconds, max(0.0, _budget_deadline - time.monotonic()))
+    budget = _current_budget.get()
+
+    if budget is not None:
+        seconds = min(seconds, max(0.0, budget.deadline - time.monotonic()))
+
     if seconds > 0:
         time.sleep(seconds)
 
 
 def _reserve_response_bytes(limit: int) -> int:
-    global _budget_bytes
-    with _budget_lock:
-        if not _budget_active:
-            return limit
-        remaining = _budget_max_bytes - _budget_bytes
+    budget = _current_budget.get()
+
+    if budget is None:
+        return limit
+
+    with budget.lock:
+        remaining = budget.max_bytes - budget.used_bytes
+
         if remaining <= 0:
             return 0
+
         reserved = min(limit, remaining)
-        _budget_bytes += reserved
+        budget.used_bytes += reserved
+
         return reserved
 
 
 def _release_response_bytes(reserved: int, used: int = 0) -> None:
-    global _budget_bytes
-    with _budget_lock:
-        if _budget_active:
-            _budget_bytes -= max(0, reserved - used)
+    budget = _current_budget.get()
+
+    if budget is None:
+        return
+
+    with budget.lock:
+        budget.used_bytes -= max(0, reserved - used)
 
 
 def _resolve_public(host: str, port: int) -> tuple[list, str | None]:

@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core.config import load_config
 from sources.duckduckgo import search_duckduckgo
 from sources.bing import search_bing
-from core import engine
+from core import engine, findings
 
 DDG = b'''
 <div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Fjohndoe&rut=x">johndoe (John)</a>
@@ -103,7 +103,7 @@ class Extractors(unittest.TestCase):
         rep = engine.new_report("x")
         links = ["https://github.com/contact", "https://github.com/pricing",
                  "https://github.com/x", "https://t.me/x_chan", "https://x.com/someone"]
-        engine._add_social_findings(rep, links, "https://github.com/x", "profile_probe", linked=True,
+        findings.add_social_findings(rep, links, "https://github.com/x", "profile_probe", linked=True,
                                     outbound_only=True)
         vals = {f.value for f in rep.findings}
         self.assertEqual(vals, {"Telegram: https://t.me/x_chan", "X: https://x.com/someone"})
@@ -144,8 +144,8 @@ class Correlation(unittest.TestCase):
         self.assertEqual(f.confidence, "high")
 
     def test_translit_relevance(self):
-        from extractors.social import match_level, _norm
-        self.assertEqual(_norm("Дуров"), "durov")
+        from extractors.social import match_level, normalize_name
+        self.assertEqual(normalize_name("Дуров"), "durov")
         self.assertEqual(match_level("durov", "Дуров"), "exact" if False else "normalized")
 
 

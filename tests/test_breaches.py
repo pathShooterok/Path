@@ -6,7 +6,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core import engine
+from core import findings
 from core.config import load_config
 from core.models import Finding, new_report
 from sources import breaches
@@ -72,7 +72,7 @@ class Engine(unittest.TestCase):
     def test_disabled_by_default(self):
         load_config(overrides={"cache": {"enabled": False}})
         with mock.patch("sources.breaches.check_emails") as call:
-            engine._add_breach_findings(self.report())
+            findings.add_breach_findings(self.report())
             call.assert_not_called()
 
     def test_adds_finding_for_personal_only(self):
@@ -81,7 +81,7 @@ class Engine(unittest.TestCase):
             {"name": "Alpha", "domain": "", "year": "2019", "classes": ["Passwords"], "records": None}]}}
         r = self.report()
         with mock.patch("sources.breaches.check_emails", return_value=result) as call:
-            engine._add_breach_findings(r)
+            findings.add_breach_findings(r)
         self.assertEqual(call.call_args[0][0], ["me@boba.dev"])
         found = [f for f in r.findings if f.kind == "breach"]
         self.assertEqual(len(found), 1)

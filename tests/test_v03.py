@@ -7,7 +7,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core import cache, engine
+from core import cache, findings
 from core.blocks import is_block_page
 from core.config import load_config
 from core.correlate import correlate_profiles
@@ -120,7 +120,7 @@ class Engine(unittest.TestCase):
         profile = {"platform": "Codeberg", "username": "boba", "url": "https://codeberg.org/boba"}
         fields = {"name": "Boba B", "bio": "see https://x.com/bobatw or mail me at me@boba.dev",
                   "location": "Oslo", "website": "boba.dev", "email": ""}
-        engine._add_profile_fields(report, profile, fields, "profile_probe", "medium",
+        findings.add_profile_fields(report, profile, fields, "profile_probe", "medium",
                                    extra_links=["https://github.com/bobagh"])
         got = {(f.kind, f.value) for f in report.findings}
         self.assertIn(("name", "Boba B"), got)

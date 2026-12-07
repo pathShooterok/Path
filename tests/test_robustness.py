@@ -290,11 +290,11 @@ class AuditFixes(unittest.TestCase):
         self.assertEqual(fetch.call_count, 2)
 
     def test_finding_index_survives_list_replacement(self):
-        from core import engine
+        from core import findings
         r = new_report("bob")
-        engine._add_finding(r, finding("text", "one"))
+        findings.add_finding(r, finding("text", "one"))
         r.findings = [finding("text", "two"), finding("text", "three")]
-        engine._add_finding(r, finding("text", "one"))
+        findings.add_finding(r, finding("text", "one"))
         self.assertEqual([f.value for f in r.findings], ["two", "three", "one"])
 
     def test_discord_code_rejects_trailing_newline(self):
@@ -307,20 +307,20 @@ class AuditFixes(unittest.TestCase):
 
 class AuditFixTests(unittest.TestCase):
     def test_site_brand_multipart_tld(self):
-        from core.engine import _site_brand
-        self.assertEqual(_site_brand("https://www.bbc.co.uk/news"), "bbc")
-        self.assertEqual(_site_brand("https://github.com/x"), "github")
+        from core.findings import site_brand
+        self.assertEqual(site_brand("https://www.bbc.co.uk/news"), "bbc")
+        self.assertEqual(site_brand("https://github.com/x"), "github")
 
     def test_add_finding_dedup_and_index(self):
-        from core.engine import _add_finding
+        from core.findings import add_finding
         from core.models import Finding, Report
         report = Report(target="t", started_at="now", findings=[])
         make = lambda kind, value, source: Finding(kind=kind, value=value, source=source, source_type="web", confidence="high", evidence="e")
-        _add_finding(report, make("email", "A@x.com", "https://a.example/"))
-        _add_finding(report, make("email", "a@x.com", "https://b.example/"))
-        _add_finding(report, make("link", "https://x.example", "https://a.example/#frag"))
-        _add_finding(report, make("link", "https://x.example", "https://a.example/"))
-        _add_finding(report, make("link", "https://y.example", "https://a.example/"))
+        add_finding(report, make("email", "A@x.com", "https://a.example/"))
+        add_finding(report, make("email", "a@x.com", "https://b.example/"))
+        add_finding(report, make("link", "https://x.example", "https://a.example/#frag"))
+        add_finding(report, make("link", "https://x.example", "https://a.example/"))
+        add_finding(report, make("link", "https://y.example", "https://a.example/"))
         self.assertEqual(len(report.findings), 3)
 
     def test_cache_load_survives_broken_payload(self):
@@ -401,11 +401,11 @@ class RepeatCleanupTests(unittest.TestCase):
         self.assertEqual(items, [])
 
     def test_site_own_accounts_are_recognised(self):
-        from core.engine import _is_site_account
-        self.assertTrue(_is_site_account("Habr_com", "habr"))
-        self.assertTrue(_is_site_account("habr", "habr"))
-        self.assertFalse(_is_site_account("habrfan", "habr"))
-        self.assertFalse(_is_site_account("durov", "habr"))
+        from core.findings import is_site_account
+        self.assertTrue(is_site_account("Habr_com", "habr"))
+        self.assertTrue(is_site_account("habr", "habr"))
+        self.assertFalse(is_site_account("habrfan", "habr"))
+        self.assertFalse(is_site_account("durov", "habr"))
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 from core.config import get_config
+from core.http import bind_context
 from sources.bing import search_bing
 from sources.duckduckgo import search_duckduckgo
 from sources.google import search_google
@@ -62,7 +63,7 @@ def run_search(target: str, queries: list[str], only: list[str] | None = None) -
     workers = len(jobs) if cfg.get("parallel", True) else 1
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [
-            pool.submit(_run_source, name, func, source_cfg, target, queries, delay)
+            pool.submit(bind_context(_run_source), name, func, source_cfg, target, queries, delay)
             for name, func, source_cfg in jobs
         ]
         batches = [future.result() for future in futures]
